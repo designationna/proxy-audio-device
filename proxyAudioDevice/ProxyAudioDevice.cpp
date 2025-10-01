@@ -581,6 +581,9 @@ OSStatus ProxyAudioDevice::Initialize(AudioServerPlugInDriverRef inDriver, Audio
     inputBuffer = new AudioRingBuffer(gDevice_BytesPerFrameInChannel * gDevice_ChannelsPerFrame, 88200);
     workBuffer = new Byte[gDevice_BytesPerFrameInChannel * gDevice_ChannelsPerFrame * kDevice_RingBufferSize * 2];
 
+    // Initialize default plugins (bypassed by default)
+    addDefaultPlugins();
+
     initializeOutputDevice();
 
     return theAnswer;
@@ -5417,6 +5420,13 @@ OSStatus ProxyAudioDevice::outputDeviceIOProc(AudioDeviceID inDevice,
     Float32 volumeFactorL = 1.0, volumeFactorR = 1.0;
     calculateVolumeFactors(currentVolumeL, currentVolumeR, currentMute, volumeFactorL, volumeFactorR);
 
+    // Run plugin chain on fetched interleaved float32 samples before mixing to output
+    // workBuffer contains interleaved float32 samples with currentInputDeviceChannelCount channels
+    processPlugins(reinterpret_cast<float *>(workBuffer),
+                   currentOutputDeviceBufferFrameSize,
+                   currentInputDeviceChannelCount,
+                   currentInputDeviceSampleRate);
+
     for (UInt32 bufferIndex = 0; bufferIndex < outOutputData->mNumberBuffers; bufferIndex++) {
         UInt32 outputChannelCount = outOutputData->mBuffers[bufferIndex].mNumberChannels;
         UInt32 numChannelsToProcess = std::min(outputChannelCount, currentInputDeviceChannelCount);
@@ -5435,6 +5445,103 @@ OSStatus ProxyAudioDevice::outputDeviceIOProc(AudioDeviceID inDevice,
     }
 
     return noErr;
+}
+
+// ----- Plugin chain implementation -----
+
+void ProxyAudioDevice::processPlugins(float *interleavedSamples,
+                                      UInt32 numFrames,
+                                      UInt32 numChannels,
+                                      Float64 sampleRate) {
+    if (!interleavedSamples || numFrames == 0 || numChannels == 0) {
+        return;
+    }
+    for (auto &plugin : plugins) {
+        if (plugin) {
+            plugin->process(interleavedSamples, numFrames, numChannels, sampleRate);
+        }
+    }
+}
+
+void ProxyAudioDevice::addDefaultPlugins() {
+    std::unique_ptr<EQBiquadPlugin> eq(new EQBiquadPlugin());
+    eq->setBypassed(false);
+    eq->setParams(gDevice_SampleRate, 1000.0f, 6.0f, 0.7f);
+    plugins.emplace_back(std::move(eq));
+}
+
+// ----- EQBiquadPlugin -----
+
+ProxyAudioDevice::EQBiquadPlugin::EQBiquadPlugin() {}
+
+void ProxyAudioDevice::EQBiquadPlugin::setBypassed(bool bypass) { bypassed = bypass; }
+
+void ProxyAudioDevice::EQBiquadPlugin::ensureChannelState(UInt32 numChannels) {
+    if (x1.size() == numChannels) return;
+    x1.assign(numChannels, 0.0f);
+    x2.assign(numChannels, 0.0f);
+    y1.assign(numChannels, 0.0f);
+    y2.assign(numChannels, 0.0f);
+}
+
+void ProxyAudioDevice::EQBiquadPlugin::setParams(Float64 sampleRate, float frequencyHz, float gainDbIn, float qIn) {
+    freqHz = frequencyHz;
+    gainDb = gainDbIn;
+    q = qIn <= 0.0f ? 0.001f : qIn;
+    computeCoefficients(sampleRate);
+}
+
+void ProxyAudioDevice::EQBiquadPlugin::computeCoefficients(Float64 sampleRate) {
+    if (sampleRate <= 0.0) return;
+    lastCoeffSampleRate = sampleRate;
+    // Peaking EQ biquad from RBJ Audio EQ Cookbook
+    const float A = powf(10.0f, gainDb / 40.0f);
+    const float PI_F = 3.14159265358979323846f;
+    const float w0 = 2.0f * PI_F * (freqHz / static_cast<float>(sampleRate));
+    const float alpha = sinf(w0) / (2.0f * q);
+    const float cosw0 = cosf(w0);
+    
+    float b0n = 1.0f + alpha * A;
+    float b1n = -2.0f * cosw0;
+    float b2n = 1.0f - alpha * A;
+    float a0n = 1.0f + alpha / A;
+    float a1n = -2.0f * cosw0;
+    float a2n = 1.0f - alpha / A;
+
+    // normalize
+    b0 = b0n / a0n;
+    b1 = b1n / a0n;
+    b2 = b2n / a0n;
+    a0 = 1.0f;
+    a1 = a1n / a0n;
+    a2 = a2n / a0n;
+}
+
+void ProxyAudioDevice::EQBiquadPlugin::process(float *interleavedSamples,
+                                               UInt32 numFrames,
+                                               UInt32 numChannels,
+                                               Float64 sampleRate) {
+    if (bypassed || !interleavedSamples || numFrames == 0 || numChannels == 0) {
+        return;
+    }
+    if (lastCoeffSampleRate != sampleRate) {
+        computeCoefficients(sampleRate);
+    }
+    ensureChannelState(numChannels);
+    
+    // Direct Form I biquad per channel on interleaved samples
+    for (UInt32 frame = 0; frame < numFrames; ++frame) {
+        for (UInt32 ch = 0; ch < numChannels; ++ch) {
+            float *s = interleavedSamples + frame * numChannels + ch;
+            float xn = *s;
+            float yn = b0 * xn + b1 * x1[ch] + b2 * x2[ch] - a1 * y1[ch] - a2 * y2[ch];
+            x2[ch] = x1[ch];
+            x1[ch] = xn;
+            y2[ch] = y1[ch];
+            y1[ch] = yn;
+            *s = yn;
+        }
+    }
 }
 
 void ProxyAudioDevice::calculateVolumeFactors(Float32 volumeL,

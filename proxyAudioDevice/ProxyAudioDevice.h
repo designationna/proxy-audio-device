@@ -4,6 +4,7 @@
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreAudio/CoreAudio.h>
 #include <vector>
+#include <memory>
 #include <atomic>
 
 #include "AudioDevice.h"
@@ -471,6 +472,13 @@ class ProxyAudioDevice {
     dispatch_queue_t AudioOutputDispatchQueue();
     void ExecuteInAudioOutputThread(void (^block)());
     
+    // Plugin processing
+    void processPlugins(float *interleavedSamples,
+                        UInt32 numFrames,
+                        UInt32 numChannels,
+                        Float64 sampleRate);
+    void addDefaultPlugins();
+    
     CAMutex stateMutex = CAMutex("ProxyAudioStateMutex");
     CAMutex IOMutex = CAMutex("ProxyAudioIOMutex");
     CAMutex outputDeviceMutex = CAMutex("ProxyAudioOutputDeviceMutex");
@@ -497,6 +505,45 @@ class ProxyAudioDevice {
     Float64 outputAccumulatedRateRatio = 0.0;
     UInt64 outputAccumulatedRateRatioSamples = 0;
     ActiveCondition outputDeviceActiveCondition = ActiveCondition::userActive;
+    
+    // Simple in-driver plugin chain
+    class AudioPluginBase {
+      public:
+        virtual ~AudioPluginBase() {}
+        virtual void process(float *interleavedSamples,
+                             UInt32 numFrames,
+                             UInt32 numChannels,
+                             Float64 sampleRate) = 0;
+    };
+    
+    // A simple peaking EQ biquad per channel
+    class EQBiquadPlugin : public AudioPluginBase {
+      public:
+        EQBiquadPlugin();
+        void setParams(Float64 sampleRate, float frequencyHz, float gainDb, float q);
+        void setBypassed(bool bypass);
+        virtual void process(float *interleavedSamples,
+                             UInt32 numFrames,
+                             UInt32 numChannels,
+                             Float64 sampleRate) override;
+      private:
+        void ensureChannelState(UInt32 numChannels);
+        void computeCoefficients(Float64 sampleRate);
+        
+        // biquad coefficients
+        float a0 = 1.0f, a1 = 0.0f, a2 = 0.0f, b0 = 1.0f, b1 = 0.0f, b2 = 0.0f;
+        // per-channel delay state: x1,x2,y1,y2
+        std::vector<float> x1, x2, y1, y2;
+        
+        // parameters
+        float freqHz = 1000.0f;
+        float gainDb = 0.0f; // 0 dB = bypass-ish once coefficients computed
+        float q = 1.0f;
+        bool bypassed = true;
+        Float64 lastCoeffSampleRate = 0.0;
+    };
+    
+    std::vector<std::unique_ptr<AudioPluginBase>> plugins;
     
     UInt32 gPlugIn_RefCount = 0;
     AudioServerPlugInHostRef gPlugIn_Host = NULL;
