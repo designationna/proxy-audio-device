@@ -281,4 +281,131 @@ int onDevicesChanged(AudioObjectID inObjectID,
     [self setCurrentOutputDeviceActiveCondition:ProxyAudioDevice::ActiveCondition::always];
 }
 
+#pragma mark - Equalizer Window
+
+- (IBAction)openEqualizerWindow:(id)sender {
+#pragma unused(sender)
+    if (self.equalizerWindow) {
+        [self.equalizerWindow makeKeyAndOrderFront:nil];
+        [self.equalizerWindow center];
+    }
+}
+
+- (IBAction)importEqualizerJSON:(id)sender {
+#pragma unused(sender)
+    NSOpenPanel *openPanel = [NSOpenPanel openPanel];
+    openPanel.allowedFileTypes = @[@"json"];
+    openPanel.canChooseFiles = YES;
+    openPanel.canChooseDirectories = NO;
+    openPanel.allowsMultipleSelection = NO;
+    
+    [openPanel beginSheetModalForWindow:self.equalizerWindow completionHandler:^(NSInteger result) {
+        if (result == NSModalResponseOK) {
+            NSURL *fileURL = openPanel.URL;
+            [self loadEqualizerFromJSONFile:fileURL];
+        }
+    }];
+}
+
+- (IBAction)exportEqualizerJSON:(id)sender {
+#pragma unused(sender)
+    NSSavePanel *savePanel = [NSSavePanel savePanel];
+    savePanel.allowedFileTypes = @[@"json"];
+    savePanel.nameFieldStringValue = @"equalizer_config.json";
+    
+    [savePanel beginSheetModalForWindow:self.equalizerWindow completionHandler:^(NSInteger result) {
+        if (result == NSModalResponseOK) {
+            NSURL *fileURL = savePanel.URL;
+            [self saveEqualizerToJSONFile:fileURL];
+        }
+    }];
+}
+
+- (void)loadEqualizerFromJSONFile:(NSURL *)fileURL {
+    NSError *error = nil;
+    NSData *jsonData = [NSData dataWithContentsOfURL:fileURL options:0 error:&error];
+    
+    if (error) {
+        NSLog(@"Error reading JSON file: %@", error.localizedDescription);
+        [self showErrorAlert:@"Failed to read JSON file" message:error.localizedDescription];
+        return;
+    }
+    
+    NSDictionary *json = [NSJSONSerialization JSONObjectWithData:jsonData options:0 error:&error];
+    
+    if (error) {
+        NSLog(@"Error parsing JSON: %@", error.localizedDescription);
+        [self showErrorAlert:@"Invalid JSON format" message:error.localizedDescription];
+        return;
+    }
+    
+    NSArray *bands = json[@"bands"];
+    if (!bands) {
+        [self showErrorAlert:@"Invalid JSON structure" message:@"JSON must contain a 'bands' array"];
+        return;
+    }
+    
+    // TODO: Apply equalizer settings to audio device
+    // This will depend on your audio processing implementation
+    
+    NSLog(@"Loaded %lu equalizer bands from JSON", (unsigned long)bands.count);
+    [self showInfoAlert:@"Equalizer Loaded" message:[NSString stringWithFormat:@"Successfully loaded %lu bands", (unsigned long)bands.count]];
+}
+
+- (void)saveEqualizerToJSONFile:(NSURL *)fileURL {
+    // TODO: Get current equalizer settings from audio device
+    // For now, create a sample JSON with current slider values
+    
+    NSMutableArray *bands = [NSMutableArray array];
+    NSArray *frequencies = @[@32, @64, @125, @250, @500, @1000, @2000, @4000];
+    
+    // Note: You'll need to add outlets for the sliders to read their actual values
+    // For now, this creates a template
+    for (NSNumber *freq in frequencies) {
+        [bands addObject:@{
+            @"frequency": freq,
+            @"gain": @0.0  // Replace with actual slider value
+        }];
+    }
+    
+    NSDictionary *config = @{@"bands": bands};
+    
+    NSError *error = nil;
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:config options:NSJSONWritingPrettyPrinted error:&error];
+    
+    if (error) {
+        NSLog(@"Error creating JSON: %@", error.localizedDescription);
+        [self showErrorAlert:@"Export failed" message:error.localizedDescription];
+        return;
+    }
+    
+    [jsonData writeToURL:fileURL options:NSDataWritingAtomic error:&error];
+    
+    if (error) {
+        NSLog(@"Error writing JSON file: %@", error.localizedDescription);
+        [self showErrorAlert:@"Failed to write file" message:error.localizedDescription];
+        return;
+    }
+    
+    [self showInfoAlert:@"Equalizer Exported" message:@"Configuration saved successfully"];
+}
+
+- (void)showErrorAlert:(NSString *)title message:(NSString *)message {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = title;
+    alert.informativeText = message;
+    alert.alertStyle = NSAlertStyleWarning;
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
+}
+
+- (void)showInfoAlert:(NSString *)title message:(NSString *)message {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = title;
+    alert.informativeText = message;
+    alert.alertStyle = NSAlertStyleInformational;
+    [alert addButtonWithTitle:@"OK"];
+    [alert runModal];
+}
+
 @end
